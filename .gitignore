@@ -20,7 +20,3 @@ dist/
 # IDE
 .vscode/
 .idea/
-
-# Local project guidance
-PROJECT.md
-AGENTS.md
