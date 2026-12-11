@@ -40,11 +40,11 @@ Configure these variables in `backend/.env`:
 |---|---|
 | `DJANGO_SECRET_KEY` | Private Django signing key; generate it with the command above |
 | `DJANGO_DEBUG` | `True` locally; must be `False` in production |
-| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames; defaults to `localhost,127.0.0.1` |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated frontend origins; defaults to `http://localhost:5173` |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames; required in production, localhost defaults in development |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated frontend origins; empty by default in production, localhost:5173 in development |
 | `HERE_API_KEY` | Server-side HERE credential for geocoding and truck routing |
 
-Set `HERE_API_KEY` in your local environment file to plan real trips. Do not commit `.env`. With debug disabled, a missing Django signing key prevents startup.
+Set `HERE_API_KEY` in your local environment file to plan real trips. Do not commit `.env`. Production startup requires a signing key, HERE key and explicit allowed hosts.
 
 Start Django:
 
@@ -128,6 +128,8 @@ backend/
   manage.py
   config/          Django settings, ASGI/WSGI entry points and project URLs
   trips/           Serializer, API view, services and isolated backend tests
+  railpack.json    Railway Python build/static collection and startup
+  gunicorn.conf.py Production process settings and Railway PORT binding
 frontend/
   .env.example
   package.json
@@ -173,6 +175,48 @@ Live checks are separate: verify routing/forecasts, real map tiles, scheduled de
 - Heatmap shading uses the nearest sampled category within a 36-screen-pixel brush with three-pixel raster cells. Colors keep a fixed 0–4 scale without adding sample density. Gray hatching marks missing values; unshaded areas have no displayed coverage. This is a coarse visualization, not a complete meteorological grid.
 - Route recommendations reflect modelled forecast conditions and do not guarantee road safety.
 
-## Deployment and walkthrough
+## Railway backend deployment
 
-Public deployment and the required 5–10-minute Loom walkthrough are pending. Before hosting, configure `DJANGO_DEBUG=False`, a persistent signing key, explicit allowed hosts/CORS origins and the public frontend API origin; verify provider usage terms/quotas and the complete hosted workflow. Add public application and recording links here after verification.
+Backend deployment is prepared in the repository; a Railway build and public URL have not yet been verified. Use a single Railway service for the stateless Django API. The frontend will be deployed separately on Vercel.
+
+| Railway setting | Value |
+|---|---|
+| Source | This GitHub repository, branch `main`, after deployment changes are pushed |
+| Root Directory | `/backend` |
+| Builder | Railpack |
+| Build command | Leave the override empty; `railpack.json` runs `python manage.py collectstatic --noinput` |
+| Start command | From `railpack.json`: `gunicorn config.wsgi:application --config gunicorn.conf.py` |
+| Healthcheck Path | `/health/` |
+| Pre-deploy command | None required for this stateless API |
+
+Railpack reads `backend/.python-version` to select Python 3.14 and installs `backend/requirements.txt`. Its native configuration is documented in the [Railpack configuration guide](https://railpack.com/config/file); the backend root setting follows [Railway's monorepo guide](https://docs.railway.com/deployments/monorepo).
+
+Set these variables privately on the Railway service before deployment:
+
+| Variable | Railway value |
+|---|---|
+| `DJANGO_DEBUG` | `False` |
+| `DJANGO_SECRET_KEY` | A persistent, randomly generated private signing key |
+| `HERE_API_KEY` | Your private HERE credential |
+| `DJANGO_ALLOWED_HOSTS` | Your backend hostname plus `healthcheck.railway.app`, comma-separated, without schemes/paths |
+| `CORS_ALLOWED_ORIGINS` | Initially `http://localhost:5173` for local frontend testing; later add the exact Vercel origin |
+
+If a public domain has not been assigned, `healthcheck.railway.app` can be the initial allowed host. After using Railway's Generate Domain action, add the generated hostname to `DJANGO_ALLOWED_HOSTS` and redeploy. Keep the healthcheck host in the list: [Railway sends probes with that hostname](https://docs.railway.com/deployments/healthchecks). Railway injects `PORT`; Gunicorn binds to `0.0.0.0` on that port.
+
+Production settings recognize Railway's HTTPS proxy, redirect ordinary HTTP requests to HTTPS, enable secure cookies/HSTS and serve collected static assets through WhiteNoise. Only `/health/` is exempt from HTTPS redirection so internal probes can succeed. It returns `{"status":"ok"}` without a database or provider call; it checks process liveness, not provider credentials or forecast availability.
+
+Gunicorn uses two workers with four threads each for upstream HTTP waits. `WEB_CONCURRENCY`, `GUNICORN_THREADS` and `GUNICORN_TIMEOUT` can tune the process; the default worker supervision timeout is 120 seconds, not an end-to-end trip deadline. Existing provider requests retain their own bounded timeouts.
+
+No PostgreSQL, volume or migrations are required for the assessment API. Django's development SQLite/admin configuration remains in place, but persistent admin accounts are outside this deployment scope.
+
+After Railway deployment:
+
+1. Open `https://YOUR_BACKEND_DOMAIN/health/` and verify the JSON response.
+2. POST a real trip to `/api/trips/plan/` with Postman, then review routes, recommendation, assessment notices and all 49 forecast timestamps. This deliberately uses provider quota; unit tests do not.
+3. Set the future Vercel project's `VITE_API_BASE_URL` to the Railway HTTPS origin. Add the exact Vercel origin to backend `CORS_ALLOWED_ORIGINS` and redeploy the backend. Rebuild the frontend after changing its API-origin variable.
+
+Railway's current [legacy config-as-code guide](https://docs.railway.com/config-as-code/reference) marks `railway.toml`/`railway.json` as deprecated; this project uses Railpack's native build/start configuration and dashboard service settings instead.
+
+## Submission status
+
+Public deployment and the required 5–10-minute Loom walkthrough are pending. Verify provider usage terms/quotas and the complete hosted workflow, then add verified application and recording links here.
